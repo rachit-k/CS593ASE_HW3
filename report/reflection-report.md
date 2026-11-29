@@ -1,16 +1,16 @@
-# Homework 3 Reflection Report: Fixing Jinja #2069 with a Coding Agent
+# Homework 3 Report: Bug Fixing with Coding Agents
 
-Rachit · CS593 ASE · Repository: [rachit-k/CS593ASE_HW3](https://github.com/rachit-k/CS593ASE_HW3) · Branch `hw3-fix-2069`, created from tag `3.1.6`
+Repository: https://github.com/rachit-k/CS593ASE_HW3 · Branch `hw3-fix-2069`, created from tag `3.1.6`
 
-I used Claude Code (Claude Opus 5.5, VS Code extension) for the whole assignment, plus the graphify skill to build a knowledge graph of the repository. "The agent" below always means Claude Code.
+I started with the graphify skill to build a knowledge graph of the repository. Then, I used Claude Code (Claude Opus 5.5 inside cursor) for the whole assignment.
 
 ---
 
 ## 1. Repository Understanding and Bug Reproduction
 
-### 1.1 The bug
+### 1.1 The bug:
 
-[Issue #2069](https://github.com/pallets/jinja/issues/2069) is about `jinja2.meta.find_undeclared_variables()`, which is supposed to return the variables a caller has to pass into `render()`. For this template it also returns `output`, even though every branch of the `if` sets it:
+The Issue (https://github.com/pallets/jinja/issues/2069) is about `jinja2.meta.find_undeclared_variables()`, which is supposed to return the variables a caller has to pass into `render()`. For this template it also returns `output`, even though every branch of the `if` sets it:
 
 ```jinja
 {% if control == 1 %}{% set output = 1 %}
@@ -26,43 +26,32 @@ I used Claude Code (Claude Opus 5.5, VS Code extension) for the whole assignment
 
 Whichever branch runs, `output` is set before it's printed, so the caller never needs to supply it. Reporting it is a false positive.
 
-The issue says what the answer should be but not why, so I had the agent check it by rendering. It passed a decoy `output='FROM_CONTEXT'` and rendered with `control` set to 1, 2, 3 and 99. The output was `1`, `2`, `3` and `3`; the decoy never showed up. Remove the `else` and that changes: `{% if x %}{% set y = 1 %}{% endif %}{{ y }}` prints `FROM_CONTEXT` when `x` is false. There `y` really does come from the context and has to stay in the result.
 
-The issue title blames 3.1.5, but a commenter said plain `if/else` breaks on 3.1.4 too. So the agent ran the same templates on 3.1.4, 3.1.5 and 3.1.6 (`report/scripts/version_matrix.py`):
+The issue title blames 3.1.5, but a commenter said plain `if/else` breaks on 3.1.4 too.
 
-| Template shape | Expected | 3.1.4 | 3.1.5 and 3.1.6 |
-| --- | --- | --- | --- |
-| `if / elif / else`, every branch assigns (the issue) | `control` | correct | adds `output` |
-| `if / else`, both branches assign | `x` | adds `y` | adds `y` |
-| Nested `if / else`, every path assigns | `a, b` | adds `y` | adds `y` |
-| Same, inside a `for` loop or a macro | loop var / none | adds `y` | adds `y` |
-| `if` with no `else` | `x, y` | correct | correct |
-| `if / elif / else` where one branch skips the assignment | `x, y, z` | correct | correct |
+After some investigation by me and agent, we concluded that the bug isn't about `elif`, and 3.1.5 didn't create it. It shows up whenever every path through an `if` that has an `else` assigns the name. 3.1.5 only broke the `elif` form, which 3.1.4 happened to get right. The last two rows matter just as much as the first four. When some path skips the assignment, reporting the name is correct, so a fix can't just ignore assignments inside conditionals.
 
-The bug isn't about `elif`, and 3.1.5 didn't create it. It shows up whenever every path through an `if` that has an `else` assigns the name. 3.1.5 only broke the `elif` form, which 3.1.4 happened to get right. The last two rows matter just as much as the first four. When some path skips the assignment, reporting the name is correct, so a fix can't just ignore assignments inside conditionals.
+### 1.2 Relevant components in Repository:
 
-### 1.2 Relevant components
+I used `/graphify` on the repo (which created around 2,800 nodes) and instructed the agent to use it to find the relevant sections. It followed the call and inheritance edges from `find_undeclared_variables` down to `branch_update`. After that it only needed to read these following three files. 
 
-`find_undeclared_variables()` doesn't analyze templates on its own. It runs Jinja's real code generator in a mode that writes nothing and records every name the generated code would look up in the context. Three files matter:
+`find_undeclared_variables()` doesn't inspect templates itself. It compiles the template with Jinja's compiler, throws away the generated code, and returns every variable the compiler decided to fetch from the render context.
 
 - `meta.py` holds `TrackingCodeGenerator`, a `CodeGenerator` subclass. Its `enter_frame()` collects every symbol whose load action is `resolve` ("look it up in the context"). That set is what the function returns.
 - `compiler.py` builds a `Frame` for each scope: the template body, a `for` loop, a macro. For the issue's template the generated code opens with `l_0_output = resolve('output')`, so the extra lookup is the compiler's own decision and `meta.py` is just reporting it.
-- `idtracking.py` decides those load actions. `FrameSymbolVisitor.visit_If()` analyzes each branch of an `if`, and `Symbols.branch_update()` merges the results back into the enclosing scope. Part 2 starts here.
+- `idtracking.py` decides those load actions. `FrameSymbolVisitor.visit_If()` analyzes each branch of an `if`, and `Symbols.branch_update()` merges the results back into the enclosing scope.
 
-To find these, the agent ran `/graphify` on the repo (about 2,800 nodes) and followed the call and inheritance edges from `find_undeclared_variables` down to `branch_update`. After that it only needed to read those three files. It also caught a mistake of mine. I had told it the clone was on 3.1.6, but `git describe` showed `main`, 164 commits later. It moved the work to a new branch made from the `3.1.6` tag before writing any tests.
 
-### 1.3 Reproduction tests
+### 1.3 Tests for Reporducing the bugs:
 
-I added two tests to the existing `TestMeta` class in `tests/test_api.py`, where the other `find_undeclared_variables` tests already live. They use the suite's `env` fixture and follow the existing test's style.
+The agent added two tests to the existing `TestMeta` class in `tests/test_api.py`, where the other `find_undeclared_variables` tests already live. They use the suite's `env` fixture and follow the existing test's style.
 
 | Test | Template | What it checks | Why it is there |
 | --- | --- | --- | --- |
 | `test_find_undeclared_variables_set_in_if_elif_else` | `if / elif / else` on `control`, each branch sets `output` | The result is exactly `{'control'}` | The scenario from the issue |
-| `test_find_undeclared_variables_set_in_if_else` | `if control / else`, both branches set `output` | The result is exactly `{'control'}` | The commenter's variant: not specific to `elif`, and fails on 3.1.4 too |
+| `test_find_undeclared_variables_set_in_if_else` | `if control / else`, both branches set `output` | The result is exactly `{'control'}` | To make it not specific to `elif`, and what fails on 3.1.4 too |
 
 Both tests assert that the result *equals* `{'control'}`, not just that `'output'` is missing. That way each one checks two things: the always-assigned variable is gone, and the variable used in the condition is still there. A "fix" that dropped every variable near an `if` would still fail.
-
-I left out the cases where a variable must still be reported (no `else`, a branch that skips the assignment, nested ifs). They already pass on 3.1.6, so they can't demonstrate the bug. They come back in Part 3 as guards. Three existing tests in `tests/test_idtracking.py` already cover the no-`else` case at the symbol-table level.
 
 ### 1.4 How to reproduce
 
@@ -79,30 +68,28 @@ git switch hw3-fix-2069                  # back to the fixed version
 
 Both new tests fail and the rest pass:
 
-```
-tests/test_api.py::TestMeta::test_find_undeclared_variables PASSED
-tests/test_api.py::TestMeta::test_find_undeclared_variables_set_in_if_elif_else FAILED
-tests/test_api.py::TestMeta::test_find_undeclared_variables_set_in_if_else FAILED
-tests/test_api.py::TestMeta::test_find_refererenced_templates PASSED
-tests/test_api.py::TestMeta::test_find_included_templates PASSED
-E       AssertionError: assert {'control', 'output'} == {'control'}
-E         Extra items in the left set:
-E         'output'
-```
-
-The full suite at that commit gives 2 failed, 909 passed. Before I added the tests it was 909 passed.
-
 ![The two reproduction tests failing on Jinja 3.1.6](images/FailingTests.png)
 
-*Figure 1. The two reproduction tests failing on unmodified Jinja 3.1.6.*
 
 ---
 
 ## 2. Bug Localization and Root Cause Analysis
 
-### 2.1 Root cause
+### 2.1 How the agent investigated
 
-The bug isn't in `meta.py`, which reports exactly what the compiler decided. The wrong decision happens in `Symbols.branch_update()` (`src/jinja2/idtracking.py`, L123–145). That function merges the symbol tables of an `if` statement's branches back into the surrounding scope. In 3.1.6 it marks every name assigned in *any* branch as `resolve` and never checks whether every path assigns the name before reading it.
+The agent worked through three hypotheses and tested them.
+
+| Hypothesis | How it was tested | Result |
+| --- | --- | --- |
+| The extra name comes from the compiler's symbol table, not from `meta.py` | Wrapped `Symbols.branch_update` to print each branch's stores and loads and the merged result (`report/scripts/root_cause_diagnostics.py`) | Confirmed: every branch says `undefined`, the merge outputs `resolve` |
+| 3.1.5 removed a correct check, so restoring it fixes the bug | Found `66587ce9` in the 3.1.4 → 3.1.5 history of `idtracking.py`, swapped the 3.1.4 function into 3.1.6 at runtime and ran the tests (`report/scripts/revert_314_check.py`) | Rejected: the issue's test passes, but the `if/else` test still fails and the #1253 test breaks again |
+| The fixed three slots and the shared `elif` table distort the "all branches" count | Inspected the parsed AST (each `elif` is a nested `If`), rendered a two-`elif` template on 3.1.4 and 3.1.6 | Confirmed: 3.1.4 renders `''` instead of the context value |
+
+The second hypothesis seemed the most plausible at first. The issue blames 3.1.5, and a revert looks like a quick fix. The agent swapped the old function in and ran the tests before suggesting anything. But that wasn't it.
+
+### 2.2 Root cause
+
+The bug isn't in `meta.py`, which reports exactly what the compiler decided. The wrong decision happens in `Symbols.branch_update()` (`src/jinja2/idtracking.py`, L123–145). That function merges the symbol tables of an `if` statement's branches back into the surrounding scope. In 3.1.6 it marks every name assigned in any branch as `resolve` and never checks whether every path assigns the name before reading it.
 
 ```python
 def branch_update(self, branch_symbols):          # idtracking.py, 3.1.6
@@ -121,7 +108,7 @@ def branch_update(self, branch_symbols):          # idtracking.py, 3.1.6
 
 For each `resolve`, the compiler emits a context lookup like `l_0_output = resolve('output')`, and `meta.py` reports it. Rendering is fine, because every branch overwrites the value before it's printed; the lookup is just wasted. That's probably why nobody noticed until someone called `find_undeclared_variables()`.
 
-The tempting fix is to put back what 3.1.4 did. 3.1.4 skipped names stored in all branches, and commit `66587ce9` ("Fix bug where set would sometimes fail within if", for #1253, released in 3.1.5) removed that shortcut. But the old rule was wrong in three separate ways, which also explains the odd results in Section 1.1:
+A tempting fix is to put back what 3.1.4 did. 3.1.4 skipped names stored in all branches, and commit `66587ce9` ("Fix bug where set would sometimes fail within if") removed that shortcut. But the old rule was wrong in three separate ways:
 
 1. **Merging was last-branch-wins.** Each branch's table already holds the right answer for that branch: `undefined` if it assigns the name before reading it, `resolve` if it reads it first. But `self.loads.update(sym.loads)` lets a later branch overwrite an earlier one. In #1253 the `if` body read `a` before setting it (`resolve`). The `else` branch's `undefined` overwrote that, and rendering crashed with `UndefinedError`. The 3.1.5 fix stopped the crash by forcing `resolve` for every conditionally assigned name, and that's what produced #2069.
 2. **An `if` was always analyzed as three branches:** the body, all the `elif`s together, and the `else`, with empty tables for missing ones. A plain `if/else` therefore had an empty `elif` slot that looked like a path assigning nothing. The variable counted as stored in 2 of 3 branches and got `resolve`, which is why `if/else` already failed on 3.1.4.
@@ -129,41 +116,13 @@ The tempting fix is to put back what 3.1.4 did. 3.1.4 skipped names stored in al
 
 Put simply, the symbol tracker has no way to say "every path through this `if` assigns the name before anyone reads it." 3.1.5 replaced a check that was wrong in both directions with the safest possible answer, `resolve`, and `meta` reports it faithfully.
 
-| `branch_update` rule | #2069 `if/elif/else` | `if/else` | #1253 read-before-set | two `elif`s, one skips |
-| --- | --- | --- | --- | --- |
-| 3.1.4: skip names stored in all 3 slots | correct (by luck) | false positive | render crash | wrong render, `y` missed |
-| 3.1.5+: every stored name → `resolve` | false positive | false positive | correct | correct |
-| Required | `y` not reported | `y` not reported | `a` reported | `y` reported |
-
-That gave the fix its spec. A name assigned inside an `if` can be left out only if every real path assigns it (the body, each `elif` on its own, and an `else` that actually exists) and no path reads it first. The #1253 regression test (`test_regression.py::test_load_parameter_when_set_in_all_if_branches`) and the branching tests in `tests/test_idtracking.py` have to keep passing.
-
-### 2.2 How the agent investigated
-
-The agent worked through three hypotheses and tested each by running something, not by arguing from the code.
-
-| # | Hypothesis | How it was tested | Result |
-| --- | --- | --- | --- |
-| H1 | The extra name comes from the compiler's symbol table, not from `meta.py` | Wrapped `Symbols.branch_update` to print each branch's stores and loads and the merged result (`report/scripts/root_cause_diagnostics.py`) | Confirmed: every branch says `undefined`, the merge outputs `resolve` |
-| H2 | 3.1.5 removed a correct check, so restoring it fixes the bug | Found `66587ce9` in the 3.1.4 → 3.1.5 history of `idtracking.py`, swapped the 3.1.4 function into 3.1.6 at runtime and ran the tests (`report/scripts/revert_314_check.py`) | Rejected: the issue's test passes, but the `if/else` test still fails and the #1253 test breaks again |
-| H3 | The fixed three slots and the shared `elif` table distort the "all branches" count | Inspected the parsed AST (each `elif` is a nested `If`), rendered a two-`elif` template on 3.1.4 and 3.1.6 | Confirmed: 3.1.4 renders `''` instead of the context value |
-
-H2 is the one I'd point to. The issue blames 3.1.5, and a revert looks like a two-minute fix. The agent swapped the old function in and ran the tests before suggesting anything. Had it trusted the issue's framing, I would probably have been handed that revert as "the fix".
-
-### 2.3 Assumptions, detours and guidance
-
-It stayed on relevant code: `idtracking.py`, the scope handling in `compiler.py`, and the git history of `idtracking.py`. It never opened the lexer or the runtime.
-
-One thing to flag given the no-copying rule: the agent read the 3.1.4 → 3.1.5 diff of `idtracking.py`. That diff is the change that *caused* the regression, not a fix for #2069, so I treat it as ordinary bug localization, the same commit `git bisect` would have pointed to. The 3.1.4 code was only used as a diagnostic and isn't part of the patch.
-
-I didn't have to steer it here. My whole prompt for this part was "let's move on to part 2".
-
----
+Now intuitively, we know that the fix should be something like this: A name assigned inside an `if` can be left out only if every real path assigns it (the body, each `elif` on its own, and an `else` that actually exists) and no path reads it first.
 
 ## 3. Patch Implementation and Validation
 
 ### 3.1 The patch
 
-The logic change is entirely in `src/jinja2/idtracking.py` (+23/−4 lines), plus a `CHANGES.rst` entry. `meta.py` and the compiler are untouched. Once the symbol table is right, both `find_undeclared_variables()` and the generated code follow from it.
+The logic change is entirely in `src/jinja2/idtracking.py`, plus a `CHANGES.rst` entry. `meta.py` and the compiler are untouched. Once the symbol table is right, both `find_undeclared_variables()` and the generated code follow from it.
 
 The first change is in `FrameSymbolVisitor.visit_If`. It now passes one branch per real path: the body, each `elif` on its own (with that `elif`'s test, which only runs on that path), and the `else`. A missing `else` becomes an empty branch, because "nothing matched" is a real path that assigns nothing. The empty `elif` slot from 3.1.4 is gone.
 
@@ -192,7 +151,7 @@ This works where the 3.1.4 rule didn't because it asks every branch for its own 
 
 ### 3.2 How the agent produced the patch
 
-The agent wrote the patch straight from the spec at the end of Part 2, and the first version passed the whole suite. There was no failed patch to fix. I think that's mostly down to Part 2. By then it had already ruled out the revert and knew exactly which two places were wrong.
+The agent wrote the patch straight from the details discussed in Part 2, and the first version passed the whole suite.
 
 It didn't stop at green tests, either. It tried 13 more templates the tests didn't cover yet and checked both the `meta` result and the rendered output: a read in an `elif` test, a read before the `if`, a read before the assignment in the `else`, `is defined`, `include`, an outer variable in a `for` loop, async rendering. All 13 came out right. Then it ran the new tests against unpatched 3.1.6 and against 3.1.4 to show they can tell a correct fix from a wrong one (Section 3.3).
 
@@ -285,6 +244,9 @@ Most of its mistakes were small, but they're the kind that end up in a submitted
 - It sometimes wrote results down before checking them. In Part 1 it listed the names of the passing `TestMeta` tests from memory and verified them afterwards; they happened to be right. In Part 3 the expected output it wrote for the limitation example (Section 3.4) was missing the `resolve('x')` line. It only caught that when I asked for the example to be runnable and it ran the snippet exactly as written.
 - Its writing ran long. The first Part 1 report had a full exploration log, a call-path diagram, a screenshot checklist, and lines like "Part 1 is complete" in a document meant for a grader. I had to ask for 2–4 pages focused on the bug and the tests. It also kept proposing figures, and I removed four of them.
 - The reproduction steps used `git switch hw3-fix-2069` without saying the branch already existed on the remote. I had to ask why it was switching instead of branching.
+- It triggered a failed GitHub Actions run without checking first. So that the README's comparison commands would work in a fresh clone, it pushed the release tags `3.1.4`, `3.1.5` and `3.1.6` to my repo. Jinja ships its maintainers' release workflow (`.github/workflows/publish.yaml`), which runs on any tag push. So GitHub built Jinja and tried to upload it to PyPI as `Jinja2`. PyPI refused with `invalid-publisher`, because only the Pallets repository may publish that project. Nothing was published, and the only cost is a red "Run failed: Publish" in the Actions tab and possibly some draft releases. But the agent didn't look at what a tag push would trigger before doing it. I only found out from GitHub's failure notice, and when I asked about it, the agent explained the cause and admitted it should have checked.
+
+    A second inherited workflow, `lock.yaml`, then failed every night. It is the maintainers' bot that locks old closed issues, scheduled for midnight UTC. It started running as soon as the first push put it on my default branch, because a repo that receives Jinja's history this way is not a GitHub fork, so its scheduled workflows aren't disabled. Its pinned action, `dessant/lock-threads` v5.0.1, rejects any access token longer than 100 characters. The token GitHub now issues to workflows is longer, so every run stopped with `"github-token" length must be less than or equal to 100 characters long`. That failure has nothing to do with my code. And with no issues in my repo, the workflow had nothing to lock anyway. When I asked why I was getting a failure email every day, the agent used GitHub's API to trace it to `lock.yaml` and deleted both `lock.yaml` and `publish.yaml`. Neither is part of Jinja's code or the fix, and `tests.yaml` stays. Only when I asked why the lock workflow had been failing did it pull the token error from the run.
 
 ### 4.3 Incorrect fixes and premature claims
 
@@ -292,10 +254,10 @@ It never committed a wrong fix. The closest it came was the 3.1.4 revert, which 
 
 ### 4.4 How much I intervened
 
-Very little on the technical side. Over the whole session I sent 13 prompts, and none of them corrected its analysis or its patch. They were about scope ("focus on what the bug is and how to reproduce it", "keep it 2–4 pages"), presentation (which figures to keep), and publishing (the repo URL, commit, push). I took the failing-test screenshot myself. The prompts that changed the outcome most were questions: "why are we switching here?", "why do we even need figure 2?", and asking for a way to *see* the limitation. Each one made the agent justify or demonstrate something it had only asserted.
+Very little on the technical side. Over the whole session I sent 20 prompts, and none of them corrected its analysis or its patch. Five were about the failing GitHub Actions runs above, which I noticed on GitHub, not the agent. The rest were about scope ("focus on what the bug is and how to reproduce it", "keep it 2–4 pages"), presentation (which figures to keep, a sentence I found unclear), and publishing (the repo URL, commit, push). I took the failing-test screenshot myself. The prompts that changed the outcome most were questions: "why are we switching here?", "why do we even need figure 2?", and asking for a way to *see* the limitation. Each one made the agent justify or demonstrate something it had only asserted.
 
 ### 4.5 What this says about coding agents
 
 For a bug like this one, in a mature project with a fast test suite, the agent did the bulk of the real work. It found the code, explained the history, rejected the wrong fix, and wrote a correct one with tests that prove it.
 
-It still needed someone checking its output, and mostly not the code. The code was backed by tests, and the tests were backed by runs against three versions. The weak spots were the things that weren't tied to an execution: details written from memory, how much to write, and what a reader actually needs. My takeaway is that you can trust an agent about as far as its claims trace back to something it ran. Everything else needs a person to read it.
+It still needed someone checking its output, and mostly not the code. The code was backed by tests, and the tests were backed by runs against three versions. The weak spots were the things that weren't tied to an execution: details written from memory, how much to write, and what a reader actually needs. Side effects outside the code were a blind spot too. Pushing the tags looked like a small git operation, and the agent never checked what it would set off on GitHub. My takeaway is that you can trust an agent about as far as its claims trace back to something it ran. Everything else needs a person to read it.
