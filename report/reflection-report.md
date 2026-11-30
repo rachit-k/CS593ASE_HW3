@@ -175,7 +175,7 @@ Also, instead of asking it to build it at once, I instructed it step by step and
 
 ### 4.2 Where it struggled
 
-- It sometimes wrote results down without checking them. I had to explicitly ask for proof and ask it to run things to confirm that what the agent was claiming is true. For example, when it added a command to the report for demonstrating a limitation, it wrote the expected output from an earlier, different run; only when I asked it to make the example runnable did it run the command and find that the output had a line it had left out.
+- It sometimes wrote results down without checking them. I had to explicitly ask for proof and ask it to run things to confirm that what the agent was claiming is true.
 - It triggered a failed release run on GitHub. So that the README's comparison commands would work in a fresh clone, the agent pushed the release tags `3.1.4`, `3.1.5` and `3.1.6` to my repo, without checking what a tag push would set off. Jinja ships its maintainers' release workflow (`.github/workflows/publish.yaml`), which runs on any tag push. So GitHub built Jinja and tried to upload it to PyPI as `Jinja2`. PyPI refused with `invalid-publisher`, because only the Pallets repository may publish that project.
 
   ![The agent explaining the failed Publish run](images/GithubRun.png)
